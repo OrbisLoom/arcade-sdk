@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Typecheck, Build & G1-G8 Gate Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Install Playwright Chromium for headless G3-G7 gate tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Typecheck, Build & Run Tests
+        run: npm run check
+
+      - name: Smoke-test CLI binary
+        run: node ./dist/cli.mjs --version

@@ -1,0 +1,89 @@
+{
+  "name": "@orbisloom/arcade-sdk",
+  "version": "0.1.0",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "description": "Engine-agnostic Web mini-game distribution SDK (<5KB gzipped), cross-origin Host postMessage bridge, Shared Vault URL mapper, and G1–G8 automated release gate CLI (`orbis-arcade`).",
+  "type": "module",
+  "license": "MIT",
+  "author": "OrbisLoom",
+  "homepage": "https://github.com/OrbisLoom/arcade-sdk#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OrbisLoom/arcade-sdk.git"
+  },
+  "bugs": {
+    "url": "https://github.com/OrbisLoom/arcade-sdk/issues"
+  },
+  "keywords": [
+    "orbisloom",
+    "web-games",
+    "html5-games",
+    "webgl",
+    "mini-game",
+    "game-portal",
+    "iframe-sandbox",
+    "postmessage-rpc",
+    "cloud-save",
+    "release-gate"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./host": {
+      "types": "./dist/host/index.d.ts",
+      "import": "./dist/host/index.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol/index.d.ts",
+      "import": "./dist/protocol/index.js"
+    },
+    "./iife": "./dist/arcade-sdk.min.js"
+  },
+  "bin": {
+    "orbis-arcade": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run build && npm test",
+    "prepublishOnly": "npm run check",
+    "release": "node scripts/release.mjs",
+    "release:patch": "node scripts/release.mjs patch",
+    "release:minor": "node scripts/release.mjs minor",
+    "release:major": "node scripts/release.mjs major",
+    "release:dry": "node scripts/release.mjs patch --dry-run"
+  },
+  "peerDependencies": {
+    "playwright": ">=1.40.0"
+  },
+  "peerDependenciesMeta": {
+    "playwright": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.21.5",
+    "playwright": "^1.50.0",
+    "typescript": "^5.4.0",
+    "vitest": "^1.6.1"
+  }
+}

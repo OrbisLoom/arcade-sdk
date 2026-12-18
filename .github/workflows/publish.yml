@@ -1,0 +1,48 @@
+name: Publish to npm
+
+# Triggered automatically when pushing a version tag (`v*`, e.g. `v0.1.0`),
+# or manually via workflow_dispatch. Uses npm Trusted Publishing (GitHub OIDC) —
+# zero NPM_TOKEN secrets required.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Verify, Build & Publish @orbisloom/arcade-sdk
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (npm >= 11.5 for OIDC Trusted Publishing)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify Node & npm versions
+        run: node -v && npm -v
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Typecheck, Build & Test
+        run: npm run check
+
+      - name: Smoke-test ESM exports & CLI binary
+        run: |
+          node -e "import('./dist/index.js').then(m => { if (!m.createArcade) process.exit(1); console.log('@orbisloom/arcade-sdk OK:', Object.keys(m).length, 'exports'); })"
+          node ./dist/cli.mjs --version
+
+      - name: Publish to npm via Trusted Publishing (OIDC + Provenance)
+        run: npm publish --ignore-scripts --provenance --access public --registry=https://registry.npmjs.org/
