@@ -51,9 +51,10 @@
     "./iife": "./dist/arcade-sdk.min.js"
   },
   "bin": {
-    "orbis-arcade": "./dist/cli.mjs"
+    "orbis-arcade": "cli/bin.mjs"
   },
   "files": [
+    "cli/bin.mjs",
     "dist",
     "src",
     "README.md",
