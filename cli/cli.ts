@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { GateReport } from '../src/protocol';
 import { checkGameRelease, packGameRelease } from './packager';
+import { createDirectoryZipBuffer } from './zipWriter';
 
 const SDK_ROOT = path.resolve(import.meta.dirname, '..');
+const DEFAULT_PORTAL_API = 'https://play.orbisloom.com';
 
 function parseArgs(argv: string[]) {
     let subcmd = '';
@@ -59,9 +61,10 @@ function printHelp(): void {
 
 Usage:
   orbis-arcade init [--slug <kebab-slug>] [--dir <gameDir>]
-  orbis-arcade pack --dist <buildDir> --manifest <game.manifest.json> --out <bundleDir> [--vault <vaultDir>]
+  orbis-arcade pack --dist <buildDir> --manifest <game.manifest.json> --out <bundleDir> [--zip [out.zip]] [--vault <vaultDir>]
   orbis-arcade check --dir <bundleDir> [--vault <vaultDir>] [--skip-headless] [--json]
-  orbis-arcade publish --dir <bundleDir> [--runtime-root <dir>] [--api <portalApiUrl>] [--token <bearer>] [--vault <vaultDir>]
+  orbis-arcade publish --dir <bundleDir> [--token <publishToken>] [--api <https://play.orbisloom.com>] [--activate] [--skip-headless]
+  orbis-arcade publish --dir <bundleDir> --runtime-root <localSandboxDir> [--vault <vaultDir>]
 `);
 }
 
@@ -92,7 +95,7 @@ async function main(): Promise<void> {
             slug,
             version: '0.1.0',
             title: { 'en-US': slug, 'zh-CN': slug },
-            summary: { 'en-US': 'Web mini-game powered by @orbisloom/arcade-sdk' },
+            summary: { 'en-US': 'Web mini-game powered by @orbisloom/arcade-sdk', 'zh-CN': '基于 @orbisloom/arcade-sdk 的即点即玩 Web 小游戏' },
             category: 'casual',
             tags: ['web', 'arcade'],
             entry: 'index.html',
@@ -128,6 +131,17 @@ async function main(): Promise<void> {
             `[orbis-arcade] Packed ${res.manifest.slug}@${res.manifest.version} -> ${outDir}\n` +
                 `  Private bundle: ${(res.privateBundleBytes / 1024).toFixed(1)} KB | Deduplicated to Shared Vault: ${(res.strippedVaultBytes / (1024 * 1024)).toFixed(2)} MB (${res.manifest.sharedVault?.length ?? 0} files)`,
         );
+
+        if (flags.zip) {
+            const zipPath =
+                typeof flags.zip === 'string'
+                    ? path.resolve(flags.zip)
+                    : path.resolve(`${outDir}.zip`);
+            const zipBuf = createDirectoryZipBuffer(outDir);
+            fs.mkdirSync(path.dirname(zipPath), { recursive: true });
+            fs.writeFileSync(zipPath, zipBuf);
+            console.log(`  ZIP archive ready: ${zipPath} (${(zipBuf.length / 1024).toFixed(1)} KB)`);
+        }
         return;
     }
 
@@ -153,7 +167,8 @@ async function main(): Promise<void> {
     if (subcmd === 'publish') {
         const bundleDir = path.resolve(String(flags.dir || '.arcade-bundle'));
         const vaultDir = typeof flags.vault === 'string' ? path.resolve(flags.vault) : undefined;
-        const runtimeRoot = path.resolve(String(flags['runtime-root'] || path.join(process.cwd(), '.arcade-sandbox')));
+        const token = typeof flags.token === 'string' ? flags.token.trim() : (process.env.ORBIS_PUBLISH_TOKEN || '').trim();
+        const hasRemoteUploadTarget = Boolean((typeof flags.api === 'string' && !flags['runtime-root']) || (token && !flags['runtime-root']));
 
         const report = await checkGameRelease({
             bundleDir,
@@ -172,6 +187,78 @@ async function main(): Promise<void> {
             version: string;
             wasmThreads?: boolean;
         };
+
+        // Mode A: Remote HTTPS ZIP upload to OrbisLoom Play (`/api/v1/arcade/admin/upload`)
+        if (hasRemoteUploadTarget) {
+            const apiBase = (typeof flags.api === 'string' ? flags.api : DEFAULT_PORTAL_API).replace(/\/+$/, '');
+            if (!token) {
+                console.error(
+                    '[orbis-arcade] Missing Publish Token. Pass `--token <apub_...>` or set `ORBIS_PUBLISH_TOKEN`, or pack a `.zip` via `orbis-arcade pack --zip` and upload at ' +
+                        `${apiBase}/publish`,
+                );
+                process.exit(1);
+            }
+
+            const zipBuf = createDirectoryZipBuffer(bundleDir);
+            const activateNow = Boolean(flags.activate) && !flags['no-activate'];
+            console.log(
+                `[orbis-arcade] Uploading ${manifest.slug}@${manifest.version} (${(zipBuf.length / 1024).toFixed(1)} KB zip, activate=${String(activateNow)}) -> ${apiBase}/api/v1/arcade/admin/upload ...`,
+            );
+
+            const form = new FormData();
+            form.append('file', new Blob([new Uint8Array(zipBuf)], { type: 'application/zip' }), `${manifest.slug}-${manifest.version}.zip`);
+            form.append('activate', activateNow ? 'true' : 'false');
+
+            const res = await fetch(`${apiBase}/api/v1/arcade/admin/upload`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` },
+                body: form,
+            });
+            const rawText = await res.text();
+            let parsed: {
+                code?: number;
+                message?: string;
+                data?: {
+                    passed: boolean;
+                    gateReport?: { violations?: Array<{ gate: string; code: string; file?: string; message: string }> };
+                    release?: { sandboxEntryUrl?: string; status?: string };
+                };
+            } | null = null;
+            try {
+                parsed = JSON.parse(rawText);
+            } catch {
+                /* handled below */
+            }
+
+            if (!res.ok || !parsed || parsed.code !== 1 || !parsed.data) {
+                console.error(`[orbis-arcade] Upload failed (HTTP ${res.status}): ${parsed?.message || rawText}`);
+                process.exit(1);
+            }
+            if (!parsed.data.passed) {
+                console.error('[orbis-arcade] Server rejected bundle during static gate verification:');
+                for (const v of parsed.data.gateReport?.violations ?? []) {
+                    console.error(`  ✗ [${v.gate}/${v.code}] ${v.file ? `(${v.file}) ` : ''}${v.message}`);
+                }
+                process.exit(1);
+            }
+
+            const sandboxUrl = parsed.data.release?.sandboxEntryUrl ?? '';
+            if (activateNow) {
+                console.log(`\n✓ LIVE: ${manifest.slug}@${manifest.version} is now published and active!`);
+                console.log(`  Play URL:      ${apiBase}/play/${manifest.slug}`);
+                console.log(`  Shortlink:     https://game.orbisloom.com/${manifest.slug}`);
+                if (sandboxUrl) console.log(`  Sandbox URL:   ${sandboxUrl}`);
+            } else {
+                console.log(`\n✓ STAGED: ${manifest.slug}@${manifest.version} uploaded and staged cleanly!`);
+                console.log(`  QA & Go-Live:  ${apiBase}/publish`);
+                if (sandboxUrl) console.log(`  Sandbox URL:   ${sandboxUrl}`);
+                console.log(`  (Tip: pass --activate to promote to LIVE immediately upon upload.)`);
+            }
+            return;
+        }
+
+        // Mode B: Local filesystem sandbox publish (`--runtime-root`)
+        const runtimeRoot = path.resolve(String(flags['runtime-root'] || path.join(process.cwd(), '.arcade-sandbox')));
         const destPrefix = manifest.wasmThreads ? 'g-threads' : 'g';
         const releaseDest = path.join(runtimeRoot, destPrefix, manifest.slug, manifest.version);
         if (fs.existsSync(releaseDest) && !flags.force) {
@@ -192,7 +279,7 @@ async function main(): Promise<void> {
             const apiBase = flags.api.replace(/\/+$/, '');
             const headers: Record<string, string> = {
                 'Content-Type': 'application/json',
-                ...(typeof flags.token === 'string' ? { Authorization: `Bearer ${flags.token}` } : {}),
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
             };
             const regRes = await fetch(`${apiBase}/api/v1/arcade/admin/games/${encodeURIComponent(manifest.slug)}/releases`, {
                 method: 'POST',

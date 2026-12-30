@@ -1,7 +1,9 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
+import { createDirectoryZipBuffer } from '../cli/zipWriter';
 import {
     ArcadeError,
     compareSemVer,
@@ -273,5 +275,22 @@ describe('@orbisloom/arcade-sdk protocol & cross-origin bridge', () => {
         );
         // Exclusive game-specific audio stays untouched in private bundle!
         expect(mapper('./assets/audio/demo/bgm_day.mp3')).toBe('./assets/audio/demo/bgm_day.mp3');
+    });
+
+    it('creates valid cross-platform PKZIP buffers for remote release uploads', () => {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arcade-zip-test-'));
+        try {
+            fs.mkdirSync(path.join(tmp, 'promo'), { recursive: true });
+            fs.writeFileSync(path.join(tmp, 'game.manifest.json'), '{"schemaVersion":1,"slug":"zip-demo"}\n');
+            fs.writeFileSync(path.join(tmp, 'promo', 'cover.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>'.repeat(10));
+
+            const zipBuf = createDirectoryZipBuffer(tmp);
+            // Local file header magic PK\x03\x04 & End of Central Directory PK\x05\x06
+            expect(zipBuf.readUInt32LE(0)).toBe(0x04034b50);
+            expect(zipBuf.readUInt32LE(zipBuf.length - 22)).toBe(0x06054b50);
+            expect(zipBuf.includes(Buffer.from('promo/cover.svg', 'utf8'))).toBe(true);
+        } finally {
+            fs.rmSync(tmp, { recursive: true, force: true });
+        }
     });
 });

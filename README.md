@@ -43,7 +43,7 @@ arcade.gameplayStart();
 ### Option B: Single-File Script Tag (Unity / Godot / Vanilla HTML5)
 
 ```html
-<script src="https://play.orbisloom.com/sdk/v1/arcade-sdk.min.js"></script>
+<script src="/sdk/v1/arcade-sdk.min.js"></script>
 <script>
   const arcade = window.OrbisArcade.createArcade();
   arcade.init().then((ctx) => {
@@ -61,14 +61,14 @@ arcade.gameplayStart();
 # 1. Scaffold game.manifest.json in your project
 npx @orbisloom/arcade-sdk init --slug my-web-game
 
-# 2. Pack production build & auto-deduplicate shared vault assets by SHA-256
-npx @orbisloom/arcade-sdk pack --dist ./dist --manifest ./game.manifest.json --out ./.arcade-bundle
+# 2. Pack production build & emit ready-to-upload .zip archive
+npx @orbisloom/arcade-sdk pack --dist ./dist --manifest ./game.manifest.json --out ./.arcade-bundle --zip
 
-# 3. Run G1–G8 static & headless Chromium release gates
+# 3. Run G1–G8 static & headless Chromium release gates locally
 npx @orbisloom/arcade-sdk check --dir ./.arcade-bundle
 
-# 4. Publish verified immutable bundle
-npx @orbisloom/arcade-sdk publish --dir ./.arcade-bundle --api https://play.orbisloom.com
+# 4. Upload verified bundle directly to OrbisLoom Play (stages by default; add --activate to go live immediately)
+npx @orbisloom/arcade-sdk publish --dir ./.arcade-bundle --token $ORBIS_PUBLISH_TOKEN
 ```
 
 | Gate | Verification Rule |
