@@ -34,7 +34,7 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
 
       - name: Typecheck, Build & Test
         run: npm run check
@@ -45,4 +45,9 @@ jobs:
           node ./dist/cli.mjs --version
 
       - name: Publish to npm via Trusted Publishing (OIDC + Provenance)
-        run: npm publish --ignore-scripts --provenance --access public --registry=https://registry.npmjs.org/
+        run: |
+          npm publish --ignore-scripts --provenance --access public --registry=https://registry.npmjs.org/ || {
+            echo "=== OIDC Diagnostic From npm Debug Log ==="
+            grep -iE "oidc|token/exchange|http fetch POST|statusCode|error" /home/runner/.npm/_logs/*-debug-0.log | tail -n 35 || true
+            exit 1
+          }
