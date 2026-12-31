@@ -12,10 +12,10 @@ import {
     type GateViolation,
 } from '../../src/protocol';
 
-export const BUDGET_INITIAL_COMPRESSED_BYTES = 5 * 1024 * 1024; // 5 MB
-export const BUDGET_TOTAL_PRIVATE_BYTES = 50 * 1024 * 1024; // 50 MB
-export const BUDGET_COVER_BYTES = 500 * 1024; // 500 KB
-export const BUDGET_PREVIEW_VIDEO_BYTES = 2 * 1024 * 1024; // 2 MB
+export const BUDGET_INITIAL_COMPRESSED_BYTES = 50 * 1024 * 1024; // 50 MB gzipped code/WASM
+export const BUDGET_TOTAL_PRIVATE_BYTES = 150 * 1024 * 1024; // 150 MB uncompressed private bundle
+export const BUDGET_COVER_BYTES = 2 * 1024 * 1024; // 2 MB cover image
+export const BUDGET_PREVIEW_VIDEO_BYTES = 10 * 1024 * 1024; // 10 MB preview video
 
 export interface VaultCatalogLike {
     readonly entries?: Record<string, { readonly sha256: string; readonly bytes: number }>;
@@ -175,14 +175,14 @@ export function runStaticGates(opts: StaticGateOptions): StaticGateResult {
         violations.push({
             gate: 'G2',
             code: GATE_ERROR_CODES.BUNDLE_OVER_BUDGET,
-            message: `Initial code/WASM compressed size ${(initialBytes / (1024 * 1024)).toFixed(2)} MB exceeds 5.00 MB limit.`,
+            message: `Initial code/WASM compressed size ${(initialBytes / (1024 * 1024)).toFixed(2)} MB exceeds 50.00 MB limit.`,
         });
     }
     if (bundleBytes > BUDGET_TOTAL_PRIVATE_BYTES) {
         violations.push({
             gate: 'G2',
             code: GATE_ERROR_CODES.BUNDLE_OVER_BUDGET,
-            message: `Total private bundle size ${(bundleBytes / (1024 * 1024)).toFixed(2)} MB exceeds 50.00 MB limit.`,
+            message: `Total private bundle size ${(bundleBytes / (1024 * 1024)).toFixed(2)} MB exceeds 150.00 MB uncompressed limit.`,
         });
     }
 
@@ -236,7 +236,7 @@ export function runStaticGates(opts: StaticGateOptions): StaticGateResult {
                         gate: 'G8',
                         code: GATE_ERROR_CODES.PROMO_MEDIA_INVALID,
                         file: manifest.media.previewVideo,
-                        message: `Preview video must be <= 2 MB (got ${(vidSize / 1024).toFixed(1)} KB).`,
+                        message: `Preview video must be <= 10 MB (got ${(vidSize / 1024).toFixed(1)} KB).`,
                     });
                 }
             }

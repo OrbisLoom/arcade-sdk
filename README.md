@@ -78,7 +78,7 @@ npx @orbisloom/arcade-sdk status
 | Gate | Verification Rule |
 | :--- | :--- |
 | **G1** | `game.manifest.json` schema & monotonic immutable SemVer |
-| **G2** | Bundle size budget (`<= 5 MB` initial gz / `<= 50 MB` total) & relative path hygiene |
+| **G2** | Bundle size budget (`<= 50 MB` initial gz / `<= 150 MB` uncompressed) & relative path hygiene |
 | **G3** | Zero raw `localStorage` / `sessionStorage` / `indexedDB` / `document.cookie` calls inside sandbox |
 | **G4** | Zero unauthorized external network egress under strict `Content-Security-Policy` |
 | **G5** | `arcade.init()` + `loadingFinished()` handshake & `< 1.5s` `host:pause` / `host:mute` ACK |
