@@ -70,8 +70,8 @@ npx @orbisloom/arcade-sdk check --dir ./.arcade-bundle
 # 4. Connect your OrbisLoom Play developer account via 1-click browser login (once per machine)
 npx @orbisloom/arcade-sdk login
 
-# 5. Submit verified bundle under your developer account & check review status / analytics anytime
-npx @orbisloom/arcade-sdk publish --dir ./.arcade-bundle
+# 5. One-command continuous updates: auto-bump SemVer, run `npm run build`, pack, check G1–G8 & upload!
+npx @orbisloom/arcade-sdk ship
 npx @orbisloom/arcade-sdk status
 ```
 

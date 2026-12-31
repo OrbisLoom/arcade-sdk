@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -103,13 +103,30 @@ function printGateReport(report: GateReport): void {
     }
 }
 
+function bumpSemVer(ver: string, level: 'patch' | 'minor' = 'patch'): string {
+    const parts = ver.split('.').map((n) => Number.parseInt(n, 10));
+    if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return '0.1.0';
+    if (level === 'minor') return `${parts[0]}.${parts[1] + 1}.0`;
+    return `${parts[0]}.${parts[1]}.${parts[2] + 1}`;
+}
+
+function compareVerTuple(a: string, b: string): number {
+    const pa = a.split('.').map((n) => Number.parseInt(n, 10) || 0);
+    const pb = b.split('.').map((n) => Number.parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+        if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+    }
+    return 0;
+}
+
 function printHelp(): void {
     console.log(`orbis-arcade — Engine-agnostic Web mini-game packager & G1–G8 release gate CLI
 
 Usage:
   orbis-arcade login [--label <deviceName>] [--no-open] [--api <https://play.orbisloom.com>]
-  orbis-arcade whoami [--api <https://play.orbisloom.com>]
+  orbis-arcade ship [--dist <buildDir>] [--manifest <game.manifest.json>] [--bump patch|minor] [--no-build] [--skip-headless]
   orbis-arcade status [--api <https://play.orbisloom.com>] [--token <cak_...>]
+  orbis-arcade whoami [--api <https://play.orbisloom.com>]
   orbis-arcade logout
   orbis-arcade init [--slug <kebab-slug>] [--dir <gameDir>]
   orbis-arcade pack --dist <buildDir> --manifest <game.manifest.json> --out <bundleDir> [--zip [out.zip]] [--vault <vaultDir>]
@@ -328,6 +345,33 @@ async function main(): Promise<void> {
         }
         fs.writeFileSync(manifestOut, JSON.stringify(template, null, 2) + '\n', 'utf8');
         console.log(`[orbis-arcade] Initialized ${manifestOut}`);
+
+        const pkgJsonPath = path.join(targetDir, 'package.json');
+        if (fs.existsSync(pkgJsonPath)) {
+            try {
+                const pkgObj = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8')) as {
+                    scripts?: Record<string, string>;
+                };
+                pkgObj.scripts ??= {};
+                let added = false;
+                for (const [k, v] of [
+                    ['arcade:login', 'npx @orbisloom/arcade-sdk@latest login'],
+                    ['arcade:ship', 'npx @orbisloom/arcade-sdk@latest ship'],
+                    ['arcade:status', 'npx @orbisloom/arcade-sdk@latest status'],
+                ] as const) {
+                    if (!pkgObj.scripts[k]) {
+                        pkgObj.scripts[k] = v;
+                        added = true;
+                    }
+                }
+                if (added) {
+                    fs.writeFileSync(pkgJsonPath, JSON.stringify(pkgObj, null, 2) + '\n', 'utf8');
+                    console.log('[orbis-arcade] Added npm scripts (`arcade:login`, `arcade:ship`, `arcade:status`) to package.json');
+                }
+            } catch {
+                /* ignore malformed package.json */
+            }
+        }
         return;
     }
 
@@ -376,7 +420,109 @@ async function main(): Promise<void> {
         return;
     }
 
-    if (subcmd === 'publish') {
+    if (subcmd === 'ship') {
+        const manifestPath = path.resolve(String(flags.manifest || 'game.manifest.json'));
+        if (!fs.existsSync(manifestPath)) {
+            console.error(`[orbis-arcade] Missing ${manifestPath}. Run \`npx @orbisloom/arcade-sdk init\` first.`);
+            process.exit(1);
+        }
+        const distDir = path.resolve(String(flags.dist || 'dist'));
+        const outDir = path.resolve(String(flags.out || '.arcade-bundle'));
+        const vaultDir = typeof flags.vault === 'string' ? path.resolve(flags.vault) : undefined;
+        const promoSourceDir = typeof flags.promo === 'string' ? path.resolve(flags.promo) : path.dirname(manifestPath);
+
+        const savedCreds = readSavedCredentials();
+        const apiBase = (typeof flags.api === 'string' ? flags.api : savedCreds?.api || DEFAULT_PORTAL_API).replace(/\/+$/, '');
+        const token =
+            typeof flags.token === 'string'
+                ? flags.token.trim()
+                : (process.env.ORBIS_PUBLISH_TOKEN || savedCreds?.token || '').trim();
+
+        const rawManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+            slug: string;
+            version: string;
+            [k: string]: unknown;
+        };
+
+        // 1. Auto-bump version if `--bump` requested OR if current version is already live/immutable on server
+        let nextVer = rawManifest.version || '0.1.0';
+        if (flags.bump === 'minor' || flags.bump === 'patch') {
+            nextVer = bumpSemVer(nextVer, flags.bump);
+        } else {
+            const immutableVersions = new Set<string>();
+            let highestVer = nextVer;
+            if (token) {
+                try {
+                    const r = await fetch(`${apiBase}/api/v1/arcade/dev/games`, {
+                        headers: { Authorization: `Bearer ${token}` },
+                    });
+                    const b = (await r.json()) as {
+                        code?: number;
+                        data?: { items?: Array<{ slug: string; releases: Array<{ version: string; status: string }> }> };
+                    };
+                    const match = b.data?.items?.find((g) => g.slug === rawManifest.slug);
+                    for (const rel of match?.releases ?? []) {
+                        if (compareVerTuple(rel.version, highestVer) > 0) highestVer = rel.version;
+                        if (rel.status === 'live' || rel.status === 'rolled_back') {
+                            immutableVersions.add(rel.version);
+                        }
+                    }
+                } catch {
+                    /* offline or network glitch — fall back to public check */
+                }
+            }
+            if (immutableVersions.size === 0) {
+                try {
+                    const r = await fetch(`${apiBase}/api/v1/arcade/games/${encodeURIComponent(rawManifest.slug)}`);
+                    const b = (await r.json()) as { code?: number; data?: { version?: string } };
+                    if (b.code === 1 && b.data?.version) {
+                        immutableVersions.add(b.data.version);
+                        if (compareVerTuple(b.data.version, highestVer) > 0) highestVer = b.data.version;
+                    }
+                } catch {
+                    /* brand-new game */
+                }
+            }
+            if (immutableVersions.has(nextVer) || compareVerTuple(nextVer, highestVer) < 0) {
+                nextVer = bumpSemVer(highestVer, 'patch');
+            }
+        }
+
+        if (nextVer !== rawManifest.version) {
+            console.log(`[orbis-arcade] Auto-bumped ${rawManifest.slug} version: ${rawManifest.version} -> ${nextVer}`);
+            rawManifest.version = nextVer;
+            fs.writeFileSync(manifestPath, JSON.stringify(rawManifest, null, 2) + '\n', 'utf8');
+        }
+
+        // 2. Run project build automatically unless `--no-build`
+        if (!flags['no-build']) {
+            let buildCmd = typeof flags.build === 'string' ? flags.build.trim() : '';
+            if (!buildCmd) {
+                const pkgPath = path.resolve(process.cwd(), 'package.json');
+                if (fs.existsSync(pkgPath)) {
+                    try {
+                        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { scripts?: Record<string, string> };
+                        if (pkg.scripts?.build) buildCmd = 'npm run build';
+                    } catch {
+                        /* ignore */
+                    }
+                }
+            }
+            if (buildCmd) {
+                console.log(`[orbis-arcade] Running build: ${buildCmd} ...`);
+                execSync(buildCmd, { stdio: 'inherit' });
+            }
+        }
+
+        // 3. Pack into `.arcade-bundle`
+        const res = packGameRelease({ distDir, manifestPath, outDir, vaultDir, promoSourceDir });
+        console.log(
+            `[orbis-arcade] Packed ${res.manifest.slug}@${res.manifest.version} -> ${outDir} (${(res.privateBundleBytes / 1024).toFixed(1)} KB)`,
+        );
+        flags.dir = outDir;
+    }
+
+    if (subcmd === 'publish' || subcmd === 'ship') {
         const bundleDir = path.resolve(String(flags.dir || '.arcade-bundle'));
         const vaultDir = typeof flags.vault === 'string' ? path.resolve(flags.vault) : undefined;
         const savedCreds = readSavedCredentials();
