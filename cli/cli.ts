@@ -463,7 +463,7 @@ async function main(): Promise<void> {
                     passed: boolean;
                     submitToken?: string;
                     gateReport?: { violations?: Array<{ gate: string; code: string; file?: string; message: string }> };
-                    release?: { sandboxEntryUrl?: string; status?: string };
+                    release?: { status?: string };
                 };
             } | null = null;
             try {
@@ -490,20 +490,18 @@ async function main(): Promise<void> {
                 console.log(`[orbis-arcade] Saved per-game update token for "${manifest.slug}" -> .arcade-submit.json (add to .gitignore!)`);
             }
 
-            const sandboxUrl = parsed.data.release?.sandboxEntryUrl ?? '';
             if (activateNow) {
                 console.log(`\n✓ LIVE: ${manifest.slug}@${manifest.version} is now published and active!`);
                 console.log(`  Play URL:      ${apiBase}/play/${manifest.slug}`);
                 console.log(`  Shortlink:     https://game.orbisloom.com/${manifest.slug}`);
-                if (sandboxUrl) console.log(`  Sandbox URL:   ${sandboxUrl}`);
             } else {
                 console.log(`\n✓ SUBMITTED FOR REVIEW: ${manifest.slug}@${manifest.version} is now staged on OrbisLoom Play!`);
                 if (isDevAuth) {
-                    console.log(`  Developer Hub: ${apiBase}/publish  (or run \`npx @orbisloom/arcade-sdk status\` anytime)`);
+                    console.log(`  Developer Hub: ${apiBase}/publish  (in-page sandbox QA & review status, or run \`npx @orbisloom/arcade-sdk status\`)`);
                 } else {
-                    console.log(`  Tip:           Run \`npx @orbisloom/arcade-sdk login\` to track review status & analytics under your developer account.`);
+                    console.log(`  Developer Hub: ${apiBase}/publish  (run \`npx @orbisloom/arcade-sdk login\` to test in the hosted sandbox & track review status)`);
                 }
-                if (sandboxUrl) console.log(`  Sandbox Preview: ${sandboxUrl}`);
+                console.log(`  After Review:  ${apiBase}/play/${manifest.slug}  (shortlink: https://game.orbisloom.com/${manifest.slug})`);
             }
             return;
         }
