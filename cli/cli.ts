@@ -63,7 +63,7 @@ Usage:
   orbis-arcade init [--slug <kebab-slug>] [--dir <gameDir>]
   orbis-arcade pack --dist <buildDir> --manifest <game.manifest.json> --out <bundleDir> [--zip [out.zip]] [--vault <vaultDir>]
   orbis-arcade check --dir <bundleDir> [--vault <vaultDir>] [--skip-headless] [--json]
-  orbis-arcade publish --dir <bundleDir> [--token <publishToken>] [--api <https://play.orbisloom.com>] [--activate] [--skip-headless]
+  orbis-arcade publish --dir <bundleDir> [--submit-token <gsub_...>] [--token <adminToken>] [--api <https://play.orbisloom.com>] [--activate]
   orbis-arcade publish --dir <bundleDir> --runtime-root <localSandboxDir> [--vault <vaultDir>]
 `);
 }
@@ -168,7 +168,7 @@ async function main(): Promise<void> {
         const bundleDir = path.resolve(String(flags.dir || '.arcade-bundle'));
         const vaultDir = typeof flags.vault === 'string' ? path.resolve(flags.vault) : undefined;
         const token = typeof flags.token === 'string' ? flags.token.trim() : (process.env.ORBIS_PUBLISH_TOKEN || '').trim();
-        const hasRemoteUploadTarget = Boolean((typeof flags.api === 'string' && !flags['runtime-root']) || (token && !flags['runtime-root']));
+        const isLocalSandboxMode = Boolean(flags['runtime-root']);
 
         const report = await checkGameRelease({
             bundleDir,
@@ -188,30 +188,50 @@ async function main(): Promise<void> {
             wasmThreads?: boolean;
         };
 
-        // Mode A: Remote HTTPS ZIP upload to OrbisLoom Play (`/api/v1/arcade/admin/upload`)
-        if (hasRemoteUploadTarget) {
+        // Default Mode: Remote HTTPS ZIP upload to OrbisLoom Play
+        // - Without `--token`: submits directly to zero-token pending review queue (`/api/v1/arcade/submissions`)!
+        // - With `--token`: uploads via admin endpoint (`/api/v1/arcade/admin/upload`, supports `--activate`).
+        if (!isLocalSandboxMode) {
             const apiBase = (typeof flags.api === 'string' ? flags.api : DEFAULT_PORTAL_API).replace(/\/+$/, '');
-            if (!token) {
-                console.error(
-                    '[orbis-arcade] Missing Publish Token. Pass `--token <apub_...>` or set `ORBIS_PUBLISH_TOKEN`, or pack a `.zip` via `orbis-arcade pack --zip` and upload at ' +
-                        `${apiBase}/publish`,
-                );
-                process.exit(1);
+            const submitTokensFile = path.resolve(process.cwd(), '.arcade-submit.json');
+            let storedSubmitTokens: Record<string, string> = {};
+            if (fs.existsSync(submitTokensFile)) {
+                try {
+                    storedSubmitTokens = JSON.parse(fs.readFileSync(submitTokensFile, 'utf8'));
+                } catch {
+                    storedSubmitTokens = {};
+                }
             }
+            const submitToken =
+                typeof flags['submit-token'] === 'string'
+                    ? flags['submit-token'].trim()
+                    : (process.env.ORBIS_SUBMIT_TOKEN || storedSubmitTokens[manifest.slug] || '').trim();
 
             const zipBuf = createDirectoryZipBuffer(bundleDir);
-            const activateNow = Boolean(flags.activate) && !flags['no-activate'];
+            const isAdminUpload = Boolean(token);
+            const activateNow = isAdminUpload && Boolean(flags.activate) && !flags['no-activate'];
+            const endpoint = isAdminUpload ? `${apiBase}/api/v1/arcade/admin/upload` : `${apiBase}/api/v1/arcade/submissions`;
+
             console.log(
-                `[orbis-arcade] Uploading ${manifest.slug}@${manifest.version} (${(zipBuf.length / 1024).toFixed(1)} KB zip, activate=${String(activateNow)}) -> ${apiBase}/api/v1/arcade/admin/upload ...`,
+                `[orbis-arcade] Uploading ${manifest.slug}@${manifest.version} (${(zipBuf.length / 1024).toFixed(1)} KB zip) -> ${endpoint} ...`,
             );
 
             const form = new FormData();
             form.append('file', new Blob([new Uint8Array(zipBuf)], { type: 'application/zip' }), `${manifest.slug}-${manifest.version}.zip`);
-            form.append('activate', activateNow ? 'true' : 'false');
+            if (isAdminUpload) {
+                form.append('activate', activateNow ? 'true' : 'false');
+            }
 
-            const res = await fetch(`${apiBase}/api/v1/arcade/admin/upload`, {
+            const headers: Record<string, string> = {};
+            if (isAdminUpload) {
+                headers.Authorization = `Bearer ${token}`;
+            } else if (submitToken) {
+                headers['X-Arcade-Submit-Token'] = submitToken;
+            }
+
+            const res = await fetch(endpoint, {
                 method: 'POST',
-                headers: { Authorization: `Bearer ${token}` },
+                headers,
                 body: form,
             });
             const rawText = await res.text();
@@ -220,6 +240,7 @@ async function main(): Promise<void> {
                 message?: string;
                 data?: {
                     passed: boolean;
+                    submitToken?: string;
                     gateReport?: { violations?: Array<{ gate: string; code: string; file?: string; message: string }> };
                     release?: { sandboxEntryUrl?: string; status?: string };
                 };
@@ -242,6 +263,12 @@ async function main(): Promise<void> {
                 process.exit(1);
             }
 
+            if (parsed.data.submitToken) {
+                storedSubmitTokens[manifest.slug] = parsed.data.submitToken;
+                fs.writeFileSync(submitTokensFile, JSON.stringify(storedSubmitTokens, null, 2) + '\n', 'utf8');
+                console.log(`[orbis-arcade] Saved per-game update token for "${manifest.slug}" -> .arcade-submit.json (add to .gitignore!)`);
+            }
+
             const sandboxUrl = parsed.data.release?.sandboxEntryUrl ?? '';
             if (activateNow) {
                 console.log(`\n✓ LIVE: ${manifest.slug}@${manifest.version} is now published and active!`);
@@ -249,10 +276,9 @@ async function main(): Promise<void> {
                 console.log(`  Shortlink:     https://game.orbisloom.com/${manifest.slug}`);
                 if (sandboxUrl) console.log(`  Sandbox URL:   ${sandboxUrl}`);
             } else {
-                console.log(`\n✓ STAGED: ${manifest.slug}@${manifest.version} uploaded and staged cleanly!`);
-                console.log(`  QA & Go-Live:  ${apiBase}/publish`);
-                if (sandboxUrl) console.log(`  Sandbox URL:   ${sandboxUrl}`);
-                console.log(`  (Tip: pass --activate to promote to LIVE immediately upon upload.)`);
+                console.log(`\n✓ SUBMITTED FOR REVIEW: ${manifest.slug}@${manifest.version} is now staged on OrbisLoom Play!`);
+                console.log(`  Status:        Pending platform review (will appear on ${apiBase} once approved)`);
+                if (sandboxUrl) console.log(`  Sandbox Preview: ${sandboxUrl}`);
             }
             return;
         }
