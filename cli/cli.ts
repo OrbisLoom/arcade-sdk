@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { GateReport } from '../src/protocol';
 import { checkGameRelease, packGameRelease } from './packager';
@@ -6,6 +8,51 @@ import { createDirectoryZipBuffer } from './zipWriter';
 
 const SDK_ROOT = path.resolve(import.meta.dirname, '..');
 const DEFAULT_PORTAL_API = 'https://play.orbisloom.com';
+const CREDENTIALS_PATH = path.join(os.homedir(), '.orbisloom', 'arcade-credentials.json');
+
+interface SavedDeveloperCredentials {
+    api: string;
+    token: string;
+    developer?: {
+        id: number;
+        username: string;
+        displayName: string;
+        isAdmin?: boolean;
+    };
+    savedAt: string;
+}
+
+function readSavedCredentials(): SavedDeveloperCredentials | null {
+    try {
+        if (!fs.existsSync(CREDENTIALS_PATH)) return null;
+        const parsed = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8')) as SavedDeveloperCredentials;
+        return parsed?.token ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+function writeSavedCredentials(creds: SavedDeveloperCredentials): void {
+    fs.mkdirSync(path.dirname(CREDENTIALS_PATH), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(CREDENTIALS_PATH, JSON.stringify(creds, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+}
+
+function tryOpenBrowser(url: string): void {
+    try {
+        if (process.platform === 'win32') {
+            const child = spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' });
+            child.unref();
+        } else if (process.platform === 'darwin') {
+            const child = spawn('open', [url], { detached: true, stdio: 'ignore' });
+            child.unref();
+        } else {
+            const child = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+            child.unref();
+        }
+    } catch {
+        /* headless environment: user opens printed URL manually */
+    }
+}
 
 function parseArgs(argv: string[]) {
     let subcmd = '';
@@ -60,10 +107,14 @@ function printHelp(): void {
     console.log(`orbis-arcade — Engine-agnostic Web mini-game packager & G1–G8 release gate CLI
 
 Usage:
+  orbis-arcade login [--label <deviceName>] [--no-open] [--api <https://play.orbisloom.com>]
+  orbis-arcade whoami [--api <https://play.orbisloom.com>]
+  orbis-arcade status [--api <https://play.orbisloom.com>] [--token <cak_...>]
+  orbis-arcade logout
   orbis-arcade init [--slug <kebab-slug>] [--dir <gameDir>]
   orbis-arcade pack --dist <buildDir> --manifest <game.manifest.json> --out <bundleDir> [--zip [out.zip]] [--vault <vaultDir>]
   orbis-arcade check --dir <bundleDir> [--vault <vaultDir>] [--skip-headless] [--json]
-  orbis-arcade publish --dir <bundleDir> [--submit-token <gsub_...>] [--token <adminToken>] [--api <https://play.orbisloom.com>] [--activate]
+  orbis-arcade publish --dir <bundleDir> [--token <cak_|apub_>] [--submit-token <gsub_...>] [--api <https://play.orbisloom.com>] [--activate]
   orbis-arcade publish --dir <bundleDir> --runtime-root <localSandboxDir> [--vault <vaultDir>]
 `);
 }
@@ -79,6 +130,167 @@ async function main(): Promise<void> {
     if (subcmd === 'version' || flags.version) {
         const pkg = JSON.parse(fs.readFileSync(path.join(SDK_ROOT, 'package.json'), 'utf8')) as { version: string };
         console.log(pkg.version);
+        return;
+    }
+
+    if (subcmd === 'login') {
+        const apiBase = (typeof flags.api === 'string' ? flags.api : DEFAULT_PORTAL_API).replace(/\/+$/, '');
+        const label =
+            typeof flags.label === 'string'
+                ? flags.label.trim()
+                : `Orbis Arcade CLI (${os.hostname()})`;
+
+        const startRes = await fetch(`${apiBase}/api/v1/arcade/dev/cli-auth/start`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ label }),
+        });
+        const startJson = (await startRes.json()) as {
+            code: number;
+            message?: string;
+            data?: { deviceCode: string; userCode: string; authorizeUrl: string; expiresIn: number };
+        };
+        if (!startRes.ok || startJson.code !== 1 || !startJson.data) {
+            console.error(`[orbis-arcade] Failed to start CLI authorization: ${startJson.message || startRes.status}`);
+            process.exit(1);
+        }
+
+        const { deviceCode, userCode, authorizeUrl, expiresIn } = startJson.data;
+        console.log(`\n[orbis-arcade] Browser Developer Login`);
+        console.log(`  Verification Code: ${userCode}`);
+        console.log(`  Authorize URL:     ${authorizeUrl}\n`);
+        if (!flags['no-open']) {
+            tryOpenBrowser(authorizeUrl);
+        }
+        console.log('Waiting for you to register/sign in and click "确认授权终端登录" in your browser...');
+
+        const deadline = Date.now() + expiresIn * 1000;
+        while (Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 2000));
+            const pollRes = await fetch(
+                `${apiBase}/api/v1/arcade/dev/cli-auth/poll?deviceCode=${encodeURIComponent(deviceCode)}`,
+            );
+            const pollJson = (await pollRes.json()) as {
+                code: number;
+                data?: {
+                    status: 'pending' | 'approved' | 'expired';
+                    apiKey?: string;
+                    developer?: SavedDeveloperCredentials['developer'];
+                };
+            };
+            const st = pollJson.data?.status;
+            if (st === 'approved' && pollJson.data?.apiKey) {
+                writeSavedCredentials({
+                    api: apiBase,
+                    token: pollJson.data.apiKey,
+                    developer: pollJson.data.developer,
+                    savedAt: new Date().toISOString(),
+                });
+                const dev = pollJson.data.developer;
+                console.log(
+                    `\n✓ Logged in as ${dev?.displayName || 'Developer'} (${dev?.username || ''})!\n` +
+                        `  Credentials saved to ${CREDENTIALS_PATH}`,
+                );
+                return;
+            }
+            if (st === 'expired') {
+                console.error('[orbis-arcade] Authorization code expired. Run `orbis-arcade login` again.');
+                process.exit(1);
+            }
+        }
+        console.error('[orbis-arcade] Timed out waiting for browser authorization.');
+        process.exit(1);
+    }
+
+    if (subcmd === 'logout') {
+        if (fs.existsSync(CREDENTIALS_PATH)) {
+            fs.rmSync(CREDENTIALS_PATH, { force: true });
+            console.log(`[orbis-arcade] Logged out (removed ${CREDENTIALS_PATH}).`);
+        } else {
+            console.log('[orbis-arcade] Not currently logged in.');
+        }
+        return;
+    }
+
+    if (subcmd === 'whoami') {
+        const saved = readSavedCredentials();
+        const apiBase = (typeof flags.api === 'string' ? flags.api : saved?.api || DEFAULT_PORTAL_API).replace(/\/+$/, '');
+        const token =
+            typeof flags.token === 'string'
+                ? flags.token.trim()
+                : (process.env.ORBIS_PUBLISH_TOKEN || saved?.token || '').trim();
+        if (!token) {
+            console.log('[orbis-arcade] Not logged in. Run `npx @orbisloom/arcade-sdk login` to connect your developer account.');
+            process.exit(1);
+        }
+        const res = await fetch(`${apiBase}/api/v1/arcade/dev/me`, {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        const body = (await res.json()) as {
+            code: number;
+            message?: string;
+            data?: { id: number; username: string; displayName: string; isAdmin: boolean };
+        };
+        if (!res.ok || body.code !== 1 || !body.data) {
+            console.error(`[orbis-arcade] Authentication invalid: ${body.message || res.status}`);
+            process.exit(1);
+        }
+        console.log(
+            `${body.data.displayName} (${body.data.username})${body.data.isAdmin ? ' [Platform Admin]' : ''} — ${apiBase}`,
+        );
+        return;
+    }
+
+    if (subcmd === 'status') {
+        const saved = readSavedCredentials();
+        const apiBase = (typeof flags.api === 'string' ? flags.api : saved?.api || DEFAULT_PORTAL_API).replace(/\/+$/, '');
+        const token =
+            typeof flags.token === 'string'
+                ? flags.token.trim()
+                : (process.env.ORBIS_PUBLISH_TOKEN || saved?.token || '').trim();
+        if (!token) {
+            console.error('[orbis-arcade] Please log in first (`npx @orbisloom/arcade-sdk login`) or pass `--token cak_...`.');
+            process.exit(1);
+        }
+        const res = await fetch(`${apiBase}/api/v1/arcade/dev/games`, {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        const body = (await res.json()) as {
+            code: number;
+            message?: string;
+            data?: {
+                items: Array<{
+                    slug: string;
+                    title: Record<string, string>;
+                    activeVersion?: string;
+                    telemetry?: { impressions: number; clicks: number; loadFinishes: number; validPlaySeconds: number };
+                    releases: Array<{ version: string; status: string; reviewNote?: string }>;
+                }>;
+            };
+        };
+        if (!res.ok || body.code !== 1 || !body.data) {
+            console.error(`[orbis-arcade] Failed to fetch games: ${body.message || res.status}`);
+            process.exit(1);
+        }
+        const items = body.data.items ?? [];
+        if (items.length === 0) {
+            console.log(`[orbis-arcade] No games under your developer account yet on ${apiBase}.`);
+            return;
+        }
+        console.log(`\n=== My Games on ${apiBase} (${items.length}) ===`);
+        for (const g of items) {
+            const name = g.title['zh-CN'] || g.title['en-US'] || Object.values(g.title)[0] || g.slug;
+            const liveBadge = g.activeVersion ? `LIVE v${g.activeVersion}` : 'NOT LIVE YET';
+            const t = g.telemetry;
+            const stats = t
+                ? `impressions=${t.impressions} clicks=${t.clicks} loads=${t.loadFinishes} play=${Math.round(t.validPlaySeconds / 60)}m`
+                : '';
+            console.log(`\n• ${name} (${g.slug}) [${liveBadge}] ${stats}`);
+            for (const r of g.releases) {
+                console.log(`    - v${r.version}: ${r.status.toUpperCase()}${r.reviewNote ? ` — Review Note: ${r.reviewNote}` : ''}`);
+            }
+        }
+        console.log('');
         return;
     }
 
@@ -167,7 +379,11 @@ async function main(): Promise<void> {
     if (subcmd === 'publish') {
         const bundleDir = path.resolve(String(flags.dir || '.arcade-bundle'));
         const vaultDir = typeof flags.vault === 'string' ? path.resolve(flags.vault) : undefined;
-        const token = typeof flags.token === 'string' ? flags.token.trim() : (process.env.ORBIS_PUBLISH_TOKEN || '').trim();
+        const savedCreds = readSavedCredentials();
+        const token =
+            typeof flags.token === 'string'
+                ? flags.token.trim()
+                : (process.env.ORBIS_PUBLISH_TOKEN || savedCreds?.token || '').trim();
         const isLocalSandboxMode = Boolean(flags['runtime-root']);
 
         const report = await checkGameRelease({
@@ -188,11 +404,10 @@ async function main(): Promise<void> {
             wasmThreads?: boolean;
         };
 
-        // Default Mode: Remote HTTPS ZIP upload to OrbisLoom Play
-        // - Without `--token`: submits directly to zero-token pending review queue (`/api/v1/arcade/submissions`)!
-        // - With `--token`: uploads via admin endpoint (`/api/v1/arcade/admin/upload`, supports `--activate`).
         if (!isLocalSandboxMode) {
-            const apiBase = (typeof flags.api === 'string' ? flags.api : DEFAULT_PORTAL_API).replace(/\/+$/, '');
+            const apiBase = (
+                typeof flags.api === 'string' ? flags.api : savedCreds?.api || DEFAULT_PORTAL_API
+            ).replace(/\/+$/, '');
             const submitTokensFile = path.resolve(process.cwd(), '.arcade-submit.json');
             let storedSubmitTokens: Record<string, string> = {};
             if (fs.existsSync(submitTokensFile)) {
@@ -208,9 +423,14 @@ async function main(): Promise<void> {
                     : (process.env.ORBIS_SUBMIT_TOKEN || storedSubmitTokens[manifest.slug] || '').trim();
 
             const zipBuf = createDirectoryZipBuffer(bundleDir);
-            const isAdminUpload = Boolean(token);
-            const activateNow = isAdminUpload && Boolean(flags.activate) && !flags['no-activate'];
-            const endpoint = isAdminUpload ? `${apiBase}/api/v1/arcade/admin/upload` : `${apiBase}/api/v1/arcade/submissions`;
+            const isAdminKey = token.startsWith('apub_');
+            const isDevAuth = Boolean(token) && !isAdminKey;
+            const activateNow = (isAdminKey || Boolean(savedCreds?.developer?.isAdmin)) && Boolean(flags.activate) && !flags['no-activate'];
+            const endpoint = isAdminKey
+                ? `${apiBase}/api/v1/arcade/admin/upload`
+                : isDevAuth
+                  ? `${apiBase}/api/v1/arcade/dev/upload`
+                  : `${apiBase}/api/v1/arcade/submissions`;
 
             console.log(
                 `[orbis-arcade] Uploading ${manifest.slug}@${manifest.version} (${(zipBuf.length / 1024).toFixed(1)} KB zip) -> ${endpoint} ...`,
@@ -218,14 +438,15 @@ async function main(): Promise<void> {
 
             const form = new FormData();
             form.append('file', new Blob([new Uint8Array(zipBuf)], { type: 'application/zip' }), `${manifest.slug}-${manifest.version}.zip`);
-            if (isAdminUpload) {
+            if (isAdminKey || isDevAuth) {
                 form.append('activate', activateNow ? 'true' : 'false');
             }
 
             const headers: Record<string, string> = {};
-            if (isAdminUpload) {
+            if (token) {
                 headers.Authorization = `Bearer ${token}`;
-            } else if (submitToken) {
+            }
+            if (submitToken) {
                 headers['X-Arcade-Submit-Token'] = submitToken;
             }
 
@@ -263,7 +484,7 @@ async function main(): Promise<void> {
                 process.exit(1);
             }
 
-            if (parsed.data.submitToken) {
+            if (parsed.data.submitToken && !isDevAuth) {
                 storedSubmitTokens[manifest.slug] = parsed.data.submitToken;
                 fs.writeFileSync(submitTokensFile, JSON.stringify(storedSubmitTokens, null, 2) + '\n', 'utf8');
                 console.log(`[orbis-arcade] Saved per-game update token for "${manifest.slug}" -> .arcade-submit.json (add to .gitignore!)`);
@@ -277,7 +498,11 @@ async function main(): Promise<void> {
                 if (sandboxUrl) console.log(`  Sandbox URL:   ${sandboxUrl}`);
             } else {
                 console.log(`\n✓ SUBMITTED FOR REVIEW: ${manifest.slug}@${manifest.version} is now staged on OrbisLoom Play!`);
-                console.log(`  Status:        Pending platform review (will appear on ${apiBase} once approved)`);
+                if (isDevAuth) {
+                    console.log(`  Developer Hub: ${apiBase}/publish  (or run \`npx @orbisloom/arcade-sdk status\` anytime)`);
+                } else {
+                    console.log(`  Tip:           Run \`npx @orbisloom/arcade-sdk login\` to track review status & analytics under your developer account.`);
+                }
                 if (sandboxUrl) console.log(`  Sandbox Preview: ${sandboxUrl}`);
             }
             return;

@@ -67,8 +67,12 @@ npx @orbisloom/arcade-sdk pack --dist ./dist --manifest ./game.manifest.json --o
 # 3. Run G1–G8 static & headless Chromium release gates locally
 npx @orbisloom/arcade-sdk check --dir ./.arcade-bundle
 
-# 4. Submit verified bundle directly to OrbisLoom Play review queue (zero token needed!)
+# 4. Connect your OrbisLoom Play developer account via 1-click browser login (once per machine)
+npx @orbisloom/arcade-sdk login
+
+# 5. Submit verified bundle under your developer account & check review status / analytics anytime
 npx @orbisloom/arcade-sdk publish --dir ./.arcade-bundle
+npx @orbisloom/arcade-sdk status
 ```
 
 | Gate | Verification Rule |
